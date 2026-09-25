@@ -1,0 +1,44 @@
+
+
+class OrderBook():
+    def __init__(self):
+        self.bids = {}
+        self.asks = {}
+
+    def best_bid(self) :
+        if not self.bids:
+            return None
+        return max(self.bids)
+
+
+    def best_ask(self) : 
+        if not self.asks:
+            return None
+        return min(self.asks)
+
+
+    def spread(self) : 
+        best_bid = self.best_bid()
+        best_ask = self.best_ask()
+
+        if best_bid is None or best_ask is None:
+            return None
+
+        return best_ask - best_bid
+
+    def update_bid (self, price, quantity):
+        if quantity > 0 : 
+            self.bids[price] = quantity
+
+        elif quantity == 0 and price in self.bids: 
+            self.bids.pop(price)
+
+
+    def update_ask(self, price, quantity):
+        if quantity > 0 : 
+            self.asks[price] = quantity
+
+        elif quantity == 0 and price in self.asks:
+            self.asks.pop(price)
+
+            
