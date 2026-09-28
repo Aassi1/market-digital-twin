@@ -2,7 +2,7 @@ import asyncio
 import websockets
 import json
 import aiohttp
-from orderbook import OrderBook
+from market_twin.orderbook import OrderBook
 
 async def fetch_snapshot():
     URL = "https://fapi.binance.com/fapi/v1/depth?symbol=BTCUSDT&limit=1000"
@@ -12,12 +12,58 @@ async def fetch_snapshot():
 
         return data
 
-
 async def buffer_events(websocket, buffer):
     while True:
         message = await websocket.recv()
         data = json.loads(message)
         buffer.append(data)
+
+# No need for async as its not waiting for anything, async is used when a function
+# needs to await for something
+def populate_orderbook(snapshot) -> OrderBook:
+
+    book = OrderBook()
+
+    for price, quantity in snapshot["bids"]:
+        price = float(price)
+        quantity = float(quantity)
+        book.update_bid(price, quantity)
+
+    for price, quantity in snapshot["asks"]:
+        price = float(price)
+        quantity = float(quantity)
+        book.update_ask(price, quantity)
+
+    return book
+
+def filter_stale_events(buffer, last_update_id ) -> list:
+    filtered_buffer = []
+    for event in buffer:
+        if event["u"] > last_update_id:
+            filtered_buffer.append(event)
+
+    return filtered_buffer
+
+def find_bridge_index(filtered_buffer, last_udpate_id) :
+    bridge_index = None
+
+    for i, event in enumerate(filtered_buffer):
+        if event["U"] <=last_udpate_id + 1 <= event["u"]:
+            bridge_index = i
+            break
+
+    return bridge_index
+
+def apply_depth_event(book, event):
+    for price, quantity in event["b"]:
+        price = float(price)
+        quantity = float(quantity)
+        book.update_bid(price, quantity)
+
+    for price, quantity in event["a"]:
+        price = float(price)
+        quantity = float(quantity)
+        book.update_ask(price, quantity)
 
 async def listen_to_market():
     URL = "wss://fstream.binance.com/ws/btcusdt@depth"
@@ -31,18 +77,7 @@ async def listen_to_market():
 
         snapshot = await fetch_snapshot()
 
-        book = OrderBook()
-
-        # Load REST snapshot into the book
-        for price, quantity in snapshot["bids"]:
-            price = float(price)
-            quantity = float(quantity)
-            book.update_bid(price, quantity)
-
-        for price, quantity in snapshot["asks"]:
-            price = float(price)
-            quantity = float(quantity)
-            book.update_ask(price, quantity)
+        book = populate_orderbook(snapshot)
 
         # TEMPORARY: give websocket events time to accumulate
         await asyncio.sleep(1)
@@ -57,50 +92,24 @@ async def listen_to_market():
             pass
 
         last_update_id = snapshot["lastUpdateId"]
-        filtered_buffer = []
 
-        # Remove events already covered by the snapshot
-        for event in buffer:
-            if event["u"] > last_update_id:
-                filtered_buffer.append(event)
+        filtered_buffer = filter_stale_events(buffer, last_update_id)
 
-        bridge_index = None
-
-        # Find the event that bridges snapshot -> live stream
-        for i, event in enumerate(filtered_buffer):
-            if event["U"] <= last_update_id + 1 <= event["u"]:
-                bridge_index = i
-                break
+        bridge_index = find_bridge_index(filtered_buffer, last_update_id)
 
         if bridge_index is not None:
             relevant_events = filtered_buffer[bridge_index:]
 
             # Apply buffered events
             for event in relevant_events:
-                for price, quantity in event["b"]:
-                    price = float(price)
-                    quantity = float(quantity)
-                    book.update_bid(price, quantity)
-
-                for price, quantity in event["a"]:
-                    price = float(price)
-                    quantity = float(quantity)
-                    book.update_ask(price, quantity)
+                apply_depth_event(book, event)
 
             # Save where our synchronized stream currently ends
             previous_u = relevant_events[-1]["u"]
 
-            print("Snapshot ID:", last_update_id)
-            print("Buffered events:", len(buffer))
-            print("Relevant buffered events:", len(filtered_buffer))
-            print("Bridge index:", bridge_index)
-
-            print("\nSynchronized book:")
-            print("Best bid:", book.best_bid())
-            print("Best ask:", book.best_ask())
-            print("Spread:", book.spread())
-
             # NOW transition into normal live processing
+
+            print("ENTERING LIVE LOOP")
             while True:
                 message = await websocket.recv()
                 event = json.loads(message)
@@ -110,15 +119,7 @@ async def listen_to_market():
                     print("Sequence gap detected")
                     break
 
-                for price, quantity in event["b"]:
-                    price = float(price)
-                    quantity = float(quantity)
-                    book.update_bid(price, quantity)
-
-                for price, quantity in event["a"]:
-                    price = float(price)
-                    quantity = float(quantity)
-                    book.update_ask(price, quantity)
+                apply_depth_event(book, event)
 
                 previous_u = event["u"]
 
@@ -130,41 +131,16 @@ async def listen_to_market():
         else:
             print("Could not find a bridge event.")
 
-    # async with websockets.connect(URL) as websocket : 
-    #     book = OrderBook()
-    #     previous_u = None
+        print("Snapshot ID:", last_update_id)
+        print("Buffered events:", len(buffer))
+        print("Relevant buffered events:", len(filtered_buffer))
+        print("Bridge index:", bridge_index)
 
-    #     while True:
-    #         message = await websocket.recv()
+        print("\nSynchronized book:")
+        print("Best bid:", book.best_bid())
+        print("Best ask:", book.best_ask())
+        print("Spread:", book.spread())
 
-    #         data = json.loads(message)
-
-    #         if previous_u is not None:
-    #             if data["pu"] != previous_u:
-    #                 print("Sequence gap detected")
-
-    #         previous_u = data["u"]
-
-
-            # print("Bids: " ,data["b"])
-            # print("Asks: ", data["a"])
-
-            # print("Best bid : ", book.best_bid())
-            # print("Best ask : ", book.best_ask())
-            # print("Spread : ", book.spread())
-
-
-            # first update ID in this websocket event
-            # print("U: ", data["U"])
-            # # final update ID contained in this event
-            # print("u: ", data["u"])
-            # # final update ID for previous event
-            # print("pu: ", data["pu"])
-        
-
-# if __name__ == "__main__":
-    # asyncio.run(listen_to_market())
-    # asyncio.run(fetch_snapshot())
 
 if __name__ == "__main__":
     asyncio.run(listen_to_market())
@@ -181,3 +157,7 @@ if __name__ == "__main__":
 # 6. find the first event that bridges from snapshot into live updates
 # 7. apply subsequent events in order
 # 8. verify continuity as we go
+
+# U  = first update ID in this event
+# u  = final update ID in this event
+# pu = previous event's final update ID
