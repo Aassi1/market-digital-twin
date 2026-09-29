@@ -1,5 +1,13 @@
-from market_twin.market_data import populate_orderbook, filter_stale_events, find_bridge_index, apply_depth_event
+from market_twin.market_data import (
+    populate_orderbook, 
+    filter_stale_events, 
+    find_bridge_index, 
+    apply_depth_event,
+    wait_for_bridge
+)
 from market_twin.orderbook import OrderBook
+import asyncio
+import pytest
 
 def test_populate_oderbook():
     snapshot = {
@@ -88,3 +96,70 @@ def test_apply_depth_event_removes_zero_quantity():
     apply_depth_event(book, event)
 
     assert book.bids == {}
+
+@pytest.mark.asyncio
+async def test_waiting_for_bridge():
+    buffer = [
+        {"U": 90, "u": 99, "b": [], "a": []},
+        {
+            "U": 98,
+            "u": 100,
+            "b": [["100.00", "7"]],
+            "a": [["100.05", "0"]],
+        },
+        {
+            "U": 104,
+            "u": 110,
+            "b": [["99.99", "2"]],
+            "a": [["100.04", "3"]],
+        },
+    ]
+
+    last_update_id = 100
+    
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(
+            wait_for_bridge(buffer, last_update_id),
+            timeout=0.05
+        )
+
+
+def test_reconstruct_book_from_snapshot_and_buffer():
+    snapshot = {
+        "lastUpdateId": 100,
+        "bids": [["100.00", "5"]],
+        "asks": [["100.05", "4"]],
+    }
+
+    buffer = [
+        {"U": 90, "u": 99, "b": [], "a": []},
+        {
+            "U": 98,
+            "u": 103,
+            "b": [["100.00", "7"]],
+            "a": [["100.05", "0"]],
+        },
+        {
+            "U": 104,
+            "u": 110,
+            "b": [["99.99", "2"]],
+            "a": [["100.04", "3"]],
+        },
+    ]
+
+    book = populate_orderbook(snapshot)
+
+    last_update_id = snapshot["lastUpdateId"]    
+
+    filtered_buffer = filter_stale_events(buffer, last_update_id)
+
+    bridge_index = find_bridge_index(filtered_buffer, last_update_id)
+
+    relevant_events = filtered_buffer[bridge_index:]
+
+    for event in relevant_events:
+        apply_depth_event(book, event)
+
+    assert book.best_bid() == 100.00
+    assert book.best_ask() == 100.04
+    assert book.bids[100.00] == 7

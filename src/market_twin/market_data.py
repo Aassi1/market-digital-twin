@@ -18,6 +18,17 @@ async def buffer_events(websocket, buffer):
         data = json.loads(message)
         buffer.append(data)
 
+async def wait_for_bridge(buffer, last_update_id):
+    while True:
+        
+        bridge_index = find_bridge_index(buffer, last_update_id)
+
+        if bridge_index is not None:
+            return bridge_index
+        
+        await asyncio.sleep(0.01)
+
+
 # No need for async as its not waiting for anything, async is used when a function
 # needs to await for something
 def populate_orderbook(snapshot) -> OrderBook:
@@ -79,11 +90,39 @@ async def listen_to_market():
 
         book = populate_orderbook(snapshot)
 
-        # TEMPORARY: give websocket events time to accumulate
-        await asyncio.sleep(1)
+        last_update_id = snapshot["lastUpdateId"]
 
-        # STOP the buffering task before we start reading
-        # from the websocket ourselves
+        max_retries = 3
+        bridge_ready = False
+
+        for attempt in range(max_retries):
+            try:
+                await asyncio.wait_for(
+                    wait_for_bridge(buffer, last_update_id),
+                    timeout=2
+                )
+                bridge_ready = True
+                break
+
+            except asyncio.TimeoutError:
+                print(
+                    f"Bridge wait timed out. "
+                    f"Attempt {attempt + 1}/{max_retries}"
+                )
+
+        if not bridge_ready:
+            print("Failed to synchronize after retries.")
+
+            buffer_task.cancel()
+
+            try:
+                await buffer_task
+            except asyncio.CancelledError:
+                pass
+
+            return
+
+        # Stop buffering only AFTER a valid bridge exists
         buffer_task.cancel()
 
         try:
@@ -91,30 +130,33 @@ async def listen_to_market():
         except asyncio.CancelledError:
             pass
 
-        last_update_id = snapshot["lastUpdateId"]
+        filtered_buffer = filter_stale_events(
+            buffer,
+            last_update_id
+        )
 
-        filtered_buffer = filter_stale_events(buffer, last_update_id)
-
-        bridge_index = find_bridge_index(filtered_buffer, last_update_id)
+        bridge_index = find_bridge_index(
+            filtered_buffer,
+            last_update_id
+        )
 
         if bridge_index is not None:
             relevant_events = filtered_buffer[bridge_index:]
 
-            # Apply buffered events
             for event in relevant_events:
                 apply_depth_event(book, event)
 
-            # Save where our synchronized stream currently ends
             previous_u = relevant_events[-1]["u"]
 
-            # NOW transition into normal live processing
+            print("Synchronized book")
+            print("Best bid:", book.best_bid())
+            print("Best ask:", book.best_ask())
+            print("Spread:", book.spread())
 
-            print("ENTERING LIVE LOOP")
             while True:
                 message = await websocket.recv()
                 event = json.loads(message)
 
-                # Make sure we haven't missed an event
                 if event["pu"] != previous_u:
                     print("Sequence gap detected")
                     break
@@ -130,16 +172,6 @@ async def listen_to_market():
 
         else:
             print("Could not find a bridge event.")
-
-        print("Snapshot ID:", last_update_id)
-        print("Buffered events:", len(buffer))
-        print("Relevant buffered events:", len(filtered_buffer))
-        print("Bridge index:", bridge_index)
-
-        print("\nSynchronized book:")
-        print("Best bid:", book.best_bid())
-        print("Best ask:", book.best_ask())
-        print("Spread:", book.spread())
 
 
 if __name__ == "__main__":
