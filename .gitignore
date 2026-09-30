@@ -3,3 +3,4 @@ __pycache__/
 .pytest_cache/
 .DS_Store
 /src/market_digital_twin.egg-info
+/recordings

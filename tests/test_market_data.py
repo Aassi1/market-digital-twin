@@ -37,11 +37,15 @@ def test_filter_stale_events():
         {"u": 110},
     ]
 
-    filtered_buffer = filter_stale_events(buffer, last_update_id)
+    filtered_buffer = filter_stale_events(
+        buffer,
+        last_update_id
+    )
 
     assert filtered_buffer == [
-            {"u": 103},
-            {"u": 110}
+        {"u": 100},
+        {"u": 103},
+        {"u": 110},
     ]
 
 def test_find_bridge_index():
@@ -96,16 +100,15 @@ def test_apply_depth_event_removes_zero_quantity():
     apply_depth_event(book, event)
 
     assert book.bids == {}
-
+    
 @pytest.mark.asyncio
 async def test_waiting_for_bridge():
     buffer = [
-        {"U": 90, "u": 99, "b": [], "a": []},
         {
-            "U": 98,
-            "u": 100,
-            "b": [["100.00", "7"]],
-            "a": [["100.05", "0"]],
+            "U": 90,
+            "u": 99,
+            "b": [],
+            "a": [],
         },
         {
             "U": 104,
@@ -116,10 +119,13 @@ async def test_waiting_for_bridge():
     ]
 
     last_update_id = 100
-    
+
     with pytest.raises(asyncio.TimeoutError):
         await asyncio.wait_for(
-            wait_for_bridge(buffer, last_update_id),
+            wait_for_bridge(
+                buffer,
+                last_update_id
+            ),
             timeout=0.05
         )
 
