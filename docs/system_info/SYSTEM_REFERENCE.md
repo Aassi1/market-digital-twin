@@ -1,4 +1,4 @@
-# Market Digital Twin — System Reference
+# Market Digital Twin - System Reference
 
 > Living technical reference for the Market Digital Twin + Intelligent Execution Engine.
 > Use this when you are lost on the current system workflow, terminology, or design decisions.
