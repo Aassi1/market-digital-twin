@@ -1,0 +1,54 @@
+import json
+from pathlib import Path
+from market_twin.market_data import populate_orderbook, apply_depth_event
+
+def load_snapshot(session_dir):
+    snapshot_path = Path(session_dir) / "snapshot.json"
+
+    with open(snapshot_path, "r") as file:
+        snapshot = json.load(file)
+
+    return snapshot
+
+
+def load_metadata(session_dir):
+    metadata_path = Path(session_dir) / "metadata.json"
+
+    with open (metadata_path, "r") as file:
+        metadata = json.load(file)
+
+    return metadata
+
+def load_events(session_dir):
+    events_path = Path(session_dir) / "events.jsonl"
+
+    with open(events_path, "r") as file:
+        for line in file:
+            event = json.loads(line)
+            yield event
+
+def replay_session(session_dir):
+    snapshot = load_snapshot(session_dir)
+    book = populate_orderbook(snapshot)
+
+    metadata = load_metadata(session_dir)
+    bridge_index = metadata["bridge_index"]
+
+    for i, event in enumerate(load_events(session_dir)):
+        if i < bridge_index:
+            continue
+
+        apply_depth_event(book, event)
+
+    return book
+
+
+if __name__ == "__main__":
+    session_dir = "/Users/assiassi/Projects/market-digital-twin/recordings/binance_btcusdt_2026-09-30_16-36-56"
+
+    book = replay_session(session_dir)
+
+    print("Replay complete")
+    print("Best bid:", book.best_bid())
+    print("Best ask:", book.best_ask())
+    print("Spread:", book.spread())
