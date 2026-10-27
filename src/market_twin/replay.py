@@ -34,11 +34,22 @@ def replay_session(session_dir):
     metadata = load_metadata(session_dir)
     bridge_index = metadata["bridge_index"]
 
+    previous_u = None
+
     for i, event in enumerate(load_events(session_dir)):
         if i < bridge_index:
             continue
 
+        if previous_u is None : 
+            apply_depth_event(book, event)
+            previous_u = event["u"]
+            continue
+
+        if event["pu"] != previous_u:
+            raise ValueError("Sequence gap detected during replay")
+
         apply_depth_event(book, event)
+        previous_u = event["u"]
 
     return book
 
