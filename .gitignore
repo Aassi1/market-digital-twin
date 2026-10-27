@@ -4,3 +4,8 @@ __pycache__/
 .DS_Store
 /src/market_digital_twin.egg-info
 /recordings
+CLAUDE.md
+/docs/archive
+LEARNING_LOG.md
+MARKET_TWIN_MASTER_PLAN.md
+PROJECT_CHECKPOINT.md
