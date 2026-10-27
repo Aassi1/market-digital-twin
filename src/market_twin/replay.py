@@ -32,14 +32,17 @@ def replay_session(session_dir):
     book = populate_orderbook(snapshot)
 
     metadata = load_metadata(session_dir)
-    bridge_index = metadata["bridge_index"]
+    bridge_u = metadata["bridge_u"]
 
     previous_u = None
+    found_bridge = False
 
-    for i, event in enumerate(load_events(session_dir)):
-        if i < bridge_index:
-            continue
-
+    for event in load_events(session_dir):
+        if not found_bridge:
+            if event["u"] == bridge_u:
+                found_bridge = True
+            else:
+                continue
         if previous_u is None : 
             apply_depth_event(book, event)
             previous_u = event["u"]
@@ -50,6 +53,9 @@ def replay_session(session_dir):
 
         apply_depth_event(book, event)
         previous_u = event["u"]
+
+    if not found_bridge:
+        raise ValueError("Bridge event not found in events")
 
     return book
 

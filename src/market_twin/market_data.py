@@ -241,8 +241,8 @@ async def listen_to_market():
         if bridge_index is not None:
 
             metadata["bridge_index"] = bridge_index
+            metadata["bridge_u"] = filtered_buffer[bridge_index]["u"]
             metadata["status"] = "synchronized"
-
             save_metadata(
                 session_dir,
                 metadata
