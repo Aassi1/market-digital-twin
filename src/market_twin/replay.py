@@ -49,7 +49,7 @@ def replay_session(session_dir):
             continue
 
         if event["pu"] != previous_u:
-            ValueError("Sequence gap detected during replay")
+            raise ValueError("Sequence gap detected during replay")
 
         apply_depth_event(book, event)
         previous_u = event["u"]
