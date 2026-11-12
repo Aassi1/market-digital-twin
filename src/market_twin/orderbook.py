@@ -39,4 +39,15 @@ class OrderBook():
         elif quantity == 0 and price in self.asks:
             self.asks.pop(price)
 
+    def mid_price(self) : 
+        best_bid = self.best_bid()
+        best_ask = self.best_ask()
+
+        if best_bid is None or best_ask is None:
+                    return None
+        
+        mid_price_value = (best_bid + best_ask) / 2
+
+        return mid_price_value
+
             

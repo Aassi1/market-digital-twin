@@ -121,3 +121,35 @@ def test_best_ask_empty_book():
     book = OrderBook()
 
     assert book.best_ask() is None
+
+def test_mid_price():
+    book = OrderBook()
+
+    book.bids = {
+        100.00 : 2,
+    }
+
+    book.asks = {
+        100.01: 2,
+    }
+
+    assert book.mid_price() == pytest.approx(100.005)
+
+def test_mid_price_no_bids():
+    book = OrderBook()
+
+    book.asks = {
+        100.01: 2,
+    }
+
+    assert book.mid_price() is None
+
+
+def test_mid_price_no_asks():
+    book = OrderBook()
+
+    book.bids = {
+        100.00 : 2,
+    }
+
+    assert book.mid_price() is None
