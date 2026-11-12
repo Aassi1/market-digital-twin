@@ -149,7 +149,61 @@ def test_mid_price_no_asks():
     book = OrderBook()
 
     book.bids = {
-        100.00 : 2,
+        100.02 : 3
     }
 
     assert book.mid_price() is None
+
+def test_imbalance_pos():
+    book = OrderBook()
+
+    book.bids = {
+        100.00 : 9
+    }
+    book.asks = {
+        100.01 : 3
+    }
+
+    assert book.imbalance() == 0.5
+
+def test_imbalance_neg():
+    book = OrderBook()
+
+    book.bids = {
+        100.00 : 3
+    }
+    book.asks = {
+        100.01 : 9
+    }
+
+    assert book.imbalance() == -0.5
+
+def test_imbalance_neut():
+    book = OrderBook()
+
+    book.bids = {
+        100.00 : 3
+    }
+    book.asks = {
+        100.01 : 3
+    }
+
+    assert book.imbalance() == 0
+
+def test_imbalance_no_bids():
+    book = OrderBook()
+
+    book.asks = {
+        100.01 : 9
+    }
+
+    assert book.imbalance() is None
+    
+def test_imbalance_no_asks():
+    book = OrderBook()
+
+    book.bids = {
+        100.00 : 9
+    }
+
+    assert book.imbalance() is None
