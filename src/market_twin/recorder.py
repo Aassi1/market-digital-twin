@@ -61,48 +61,4 @@ def save_metadata(session_dir, metadata):
     with open(metadata_path, "w") as file:
         json.dump(metadata, file, indent=2)
 
-    return metadata_path   
- 
-# if __name__ == "__main__":
-
-#     # snapshot = {
-#     #     "lastUpdateID" : 100,
-#     #     "bids": [[100.00, 5], [99.99, 4]],
-#     #     "asks": [[100.01, 2], [100.02, 3]]
-#     # }
-#     event_1 = {
-#         "U": 101,
-#         "u": 105,
-#         "pu": 100,
-#         "b": [["100.00", "5"]],
-#         "a": [["100.05", "3"]]
-#     }
-
-#     event_2 = {
-#         "U": 106,
-#         "u": 110,
-#         "pu": 105,
-#         "b": [["100.00", "4"]],
-#         "a": [["100.05", "0"]]
-#     }
-
-#     event_3 = {
-#         "U": 111,
-#         "u": 115,
-#         "pu": 110,
-#         "b": [["99.99", "2"]],
-#         "a": [["100.04", "6"]]
-#     }
-        
-
-#     session_dir = initial_creation(source="binance", symbol="USDT")
-#     append_event(session_dir, event_1)
-#     append_event(session_dir, event_2)
-#     append_event(session_dir, event_3)
-
-    # json_file = dict_to_json(session_dir, snapshot)
-
-    # print(json_file)
-
-    
-    
+    return metadata_path

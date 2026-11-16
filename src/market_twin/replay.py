@@ -61,11 +61,18 @@ def replay_session(session_dir):
 
 
 if __name__ == "__main__":
-    session_dir = "/Users/assiassi/Projects/market-digital-twin/recordings/binance_btcusdt_2026-09-30_16-36-56"
+    import sys
 
-    book = replay_session(session_dir)
+    if len(sys.argv) != 2:
+        print("usage: python -m market_twin.replay <session_dir>")
+        sys.exit(1)
+
+    book = replay_session(sys.argv[1])
 
     print("Replay complete")
     print("Best bid:", book.best_bid())
     print("Best ask:", book.best_ask())
     print("Spread:", book.spread())
+    print("Mid price:", book.mid_price())
+    print("Imbalance:", book.imbalance())
+    print("Depth (5 levels): bid", book.bid_depth(5), "ask", book.ask_depth(5))
