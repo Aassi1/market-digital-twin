@@ -1,5 +1,7 @@
 import asyncio
+import time
 import websockets
+import websockets.exceptions
 import json
 import aiohttp
 
@@ -11,6 +13,24 @@ from market_twin.recorder import (
     save_metadata,
     create_metadata
 )
+
+
+WEBSOCKET_URL = "wss://fstream.binance.com/ws/btcusdt@depth"
+
+# Errors that mean "the connection is gone, reconnect"
+CONNECTION_ERRORS = (
+    websockets.exceptions.WebSocketException,
+    aiohttp.ClientError,
+    asyncio.TimeoutError,
+    OSError,
+)
+
+MAX_BACKOFF_SECONDS = 60
+STATS_EVERY_N_EVENTS = 50
+
+
+class SequenceGapError(Exception):
+    pass
 
 
 async def fetch_snapshot():
@@ -120,44 +140,108 @@ def apply_depth_event(book, event):
         )
 
 
-async def listen_to_market():
-    URL = "wss://fstream.binance.com/ws/btcusdt@depth"
-
-    async with websockets.connect(URL) as websocket:
-
-        # Create recording session
-        session_dir = initial_creation(
-            source="binance",
-            symbol="btcusdt"
+def apply_live_event(book, event, previous_u):
+    # Continuity check: every event after the bridge must continue
+    # exactly where the previous one ended.
+    if event["pu"] != previous_u:
+        raise SequenceGapError(
+            f"Sequence gap: expected pu={previous_u}, got pu={event['pu']}"
         )
 
-        # Create session metadata
-        metadata = create_metadata(
-            source="binance",
-            symbol="btcusdt",
-            market_type="futures",
-            stream_type="depth"
-        )
+    apply_depth_event(book, event)
 
-        save_metadata(
+    return event["u"]
+
+
+def sync_from_buffer(book, filtered_buffer, bridge_index):
+    # The bridge is applied without a pu check: its pu points to an
+    # event from before the snapshot, which we never applied.
+    bridge = filtered_buffer[bridge_index]
+    apply_depth_event(book, bridge)
+    previous_u = bridge["u"]
+
+    # Buffered events after the bridge get the same check as live events.
+    for event in filtered_buffer[bridge_index + 1:]:
+        previous_u = apply_live_event(book, event, previous_u)
+
+    return previous_u
+
+
+def print_stats(book):
+    print(
+        f"bid={book.best_bid()} ask={book.best_ask()} "
+        f"spread={book.spread()} mid={book.mid_price()} "
+        f"imbalance={book.imbalance()} "
+        f"depth5 bid={book.bid_depth(5)} ask={book.ask_depth(5)}"
+    )
+
+
+async def stop_task(task):
+    task.cancel()
+
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+
+
+def end_session(session_dir, metadata, status):
+    metadata["status"] = status
+
+    save_metadata(
+        session_dir,
+        metadata
+    )
+
+    return status
+
+
+async def run_session(websocket, get_snapshot=fetch_snapshot, bridge_timeout=2):
+    """
+    One synchronized session: record, snapshot, bridge, live updates.
+
+    Returns a status string when the book can no longer be trusted
+    ("sync_failed", "bridge_not_found", "sequence_gap").
+    Connection errors propagate to the caller.
+
+    Every session gets its own recording directory, so each recording
+    has exactly one snapshot and replay stays simple.
+    """
+
+    # Create recording session
+    session_dir = initial_creation(
+        source="binance",
+        symbol="btcusdt"
+    )
+
+    # Create session metadata
+    metadata = create_metadata(
+        source="binance",
+        symbol="btcusdt",
+        market_type="futures",
+        stream_type="depth"
+    )
+
+    save_metadata(
+        session_dir,
+        metadata
+    )
+
+    buffer = []
+
+    # Start collecting + recording WebSocket events
+    buffer_task = asyncio.create_task(
+        buffer_events(
+            websocket,
+            buffer,
             session_dir,
             metadata
         )
+    )
 
-        buffer = []
-
-        # Start collecting + recording WebSocket events
-        buffer_task = asyncio.create_task(
-            buffer_events(
-                websocket,
-                buffer,
-                session_dir,
-                metadata
-            )
-        )
-
+    try:
         # Fetch and save REST snapshot
-        snapshot = await fetch_snapshot()
+        snapshot = await get_snapshot()
 
         dict_to_json(
             session_dir,
@@ -187,7 +271,7 @@ async def listen_to_market():
                         buffer,
                         last_update_id
                     ),
-                    timeout=2
+                    timeout=bridge_timeout
                 )
 
                 bridge_ready = True
@@ -199,117 +283,112 @@ async def listen_to_market():
                     f"Attempt {attempt + 1}/{max_retries}"
                 )
 
-        if not bridge_ready:
-            print("Failed to synchronize after retries.")
+    except CONNECTION_ERRORS:
+        await stop_task(buffer_task)
+        end_session(session_dir, metadata, "disconnected")
+        raise
 
-            buffer_task.cancel()
+    # Stop temporary buffering
+    await stop_task(buffer_task)
 
-            try:
-                await buffer_task
-            except asyncio.CancelledError:
-                pass
+    if not bridge_ready:
+        print("Failed to synchronize after retries.")
+        return end_session(session_dir, metadata, "sync_failed")
 
-            metadata["status"] = "sync_failed"
+    # Remove stale events
+    filtered_buffer = filter_stale_events(
+        buffer,
+        last_update_id
+    )
 
-            save_metadata(
+    # Find synchronization bridge
+    bridge_index = find_bridge_index(
+        filtered_buffer,
+        last_update_id
+    )
+
+    if bridge_index is None:
+        print("Could not find a bridge event.")
+        return end_session(session_dir, metadata, "bridge_not_found")
+
+    metadata["bridge_index"] = bridge_index
+    metadata["bridge_u"] = filtered_buffer[bridge_index]["u"]
+    metadata["status"] = "synchronized"
+    save_metadata(
+        session_dir,
+        metadata
+    )
+
+    try:
+        # Bring snapshot forward using buffered events
+        previous_u = sync_from_buffer(
+            book,
+            filtered_buffer,
+            bridge_index
+        )
+
+        print("Synchronized book")
+        print_stats(book)
+
+        # Normal live processing
+        events_since_print = 0
+
+        while True:
+            message = await websocket.recv()
+            event = json.loads(message)
+
+            append_event(
                 session_dir,
+                event,
                 metadata
             )
 
-            return
+            previous_u = apply_live_event(
+                book,
+                event,
+                previous_u
+            )
 
-        # Stop temporary buffering
-        buffer_task.cancel()
+            events_since_print += 1
+
+            if events_since_print >= STATS_EVERY_N_EVENTS:
+                print_stats(book)
+                events_since_print = 0
+
+    except SequenceGapError as error:
+        print(error)
+        return end_session(session_dir, metadata, "sequence_gap")
+
+    except CONNECTION_ERRORS:
+        end_session(session_dir, metadata, "disconnected")
+        raise
+
+
+async def listen_to_market():
+    backoff = 1
+
+    # Each pass: connect → sync → live, until something breaks the book
+    # or the connection. Then start over from a fresh snapshot.
+    while True:
+        started = time.monotonic()
 
         try:
-            await buffer_task
-        except asyncio.CancelledError:
-            pass
+            async with websockets.connect(WEBSOCKET_URL) as websocket:
+                status = await run_session(websocket)
 
-        # Remove stale events
-        filtered_buffer = filter_stale_events(
-            buffer,
-            last_update_id
-        )
+            print(f"Session ended: {status}. Resynchronizing.")
 
-        # Find synchronization bridge
-        bridge_index = find_bridge_index(
-            filtered_buffer,
-            last_update_id
-        )
+        except CONNECTION_ERRORS as error:
+            print(f"Connection problem: {error!r}")
 
-        if bridge_index is not None:
+        # A session that ran for a while was healthy, so the next
+        # failure starts the backoff over instead of growing it.
+        if time.monotonic() - started > MAX_BACKOFF_SECONDS:
+            backoff = 1
 
-            metadata["bridge_index"] = bridge_index
-            metadata["bridge_u"] = filtered_buffer[bridge_index]["u"]
-            metadata["status"] = "synchronized"
-            save_metadata(
-                session_dir,
-                metadata
-            )
-
-            relevant_events = filtered_buffer[
-                bridge_index:
-            ]
-
-            # Bring snapshot forward using buffered events
-            for event in relevant_events:
-                apply_depth_event(
-                    book,
-                    event
-                )
-
-            previous_u = relevant_events[-1]["u"]
-
-            print("Synchronized book")
-            print("Best bid:", book.best_bid())
-            print("Best ask:", book.best_ask())
-            print("Spread:", book.spread())
-
-            # Normal live processing
-            while True:
-                message = await websocket.recv()
-                event = json.loads(message)
-
-                append_event(
-                    session_dir,
-                    event,
-                    metadata
-                )
-
-                if event["pu"] != previous_u:
-                    print("Sequence gap detected")
-
-                    metadata["status"] = "sequence_gap"
-
-                    save_metadata(
-                        session_dir,
-                        metadata
-                    )
-
-                    break
-
-                apply_depth_event(
-                    book,
-                    event
-                )
-
-                previous_u = event["u"]
-
-                print("\nLIVE")
-                print("Best bid:", book.best_bid())
-                print("Best ask:", book.best_ask())
-                print("Spread:", book.spread())
-
-        else:
-            print("Could not find a bridge event.")
-
-            metadata["status"] = "bridge_not_found"
-
-            save_metadata(
-                session_dir,
-                metadata
-            )
+        print(f"Reconnecting in {backoff}s")
+        await asyncio.sleep(backoff)
+        backoff = min(backoff * 2, MAX_BACKOFF_SECONDS)
 
 
 if __name__ == "__main__":
@@ -318,7 +397,7 @@ if __name__ == "__main__":
     )
 
 
-# Synchronization flow:
+# Synchronization flow (one session):
 #
 # 1. Open WebSocket
 # 2. Create recording session
@@ -328,10 +407,14 @@ if __name__ == "__main__":
 # 6. Read snapshot.lastUpdateId
 # 7. Remove stale buffered events
 # 8. Find bridge between snapshot and WebSocket
-# 9. Apply relevant buffered events
+# 9. Apply bridge, then remaining buffered events (pu-checked)
 # 10. Transition into live processing
 # 11. Validate pu == previous_u
 # 12. Record + apply live events
+#
+# On a sequence gap, failed sync, or dropped connection the session ends
+# and listen_to_market() starts a new one from step 1 (new recording
+# directory, new snapshot), with exponential backoff between attempts.
 #
 # U  = first update ID in event
 # u  = final update ID in event

@@ -3,10 +3,15 @@ from market_twin.market_data import (
     filter_stale_events, 
     find_bridge_index, 
     apply_depth_event,
-    wait_for_bridge
+    wait_for_bridge,
+    apply_live_event,
+    sync_from_buffer,
+    run_session,
+    SequenceGapError
 )
 from market_twin.orderbook import OrderBook
 import asyncio
+import json
 import pytest
 
 def test_populate_oderbook():
@@ -169,3 +174,125 @@ def test_reconstruct_book_from_snapshot_and_buffer():
     assert book.best_bid() == 100.00
     assert book.best_ask() == 100.04
     assert book.bids[100.00] == 7
+
+def test_apply_live_event_raises_on_sequence_gap():
+    book = OrderBook()
+
+    event = {"U": 111, "u": 115, "pu": 112, "b": [], "a": []}
+
+    with pytest.raises(SequenceGapError):
+        apply_live_event(book, event, previous_u=110)
+
+
+def test_apply_live_event_returns_new_previous_u():
+    book = OrderBook()
+
+    event = {"U": 111, "u": 115, "pu": 110, "b": [["100.00", "3"]], "a": []}
+
+    previous_u = apply_live_event(book, event, previous_u=110)
+
+    assert previous_u == 115
+    assert book.bids[100.00] == 3.0
+
+
+def test_sync_from_buffer_raises_on_gap_inside_buffer():
+    book = OrderBook()
+
+    filtered_buffer = [
+        {"U": 98, "u": 103, "pu": 97, "b": [], "a": []},    # bridge
+        {"U": 104, "u": 110, "pu": 103, "b": [], "a": []},
+        {"U": 115, "u": 120, "pu": 114, "b": [], "a": []},  # 111-114 missing
+    ]
+
+    with pytest.raises(SequenceGapError):
+        sync_from_buffer(book, filtered_buffer, bridge_index=0)
+
+
+class FakeWebSocket:
+    """Hands out prepared events, then waits forever like a quiet stream."""
+
+    def __init__(self, events):
+        self.messages = [json.dumps(event) for event in events]
+
+    async def recv(self):
+        if self.messages:
+            return self.messages.pop(0)
+
+        await asyncio.Event().wait()
+
+
+def read_session(recordings_dir):
+    session_dir = next(recordings_dir.iterdir())
+
+    with open(session_dir / "metadata.json") as file:
+        metadata = json.load(file)
+
+    with open(session_dir / "events.jsonl") as file:
+        event_count = len(file.readlines())
+
+    return metadata, event_count
+
+
+@pytest.mark.asyncio
+async def test_run_session_records_bridge_u_and_stops_on_gap(tmp_path, monkeypatch):
+    # recorder writes to ./recordings, so run inside tmp_path
+    monkeypatch.chdir(tmp_path)
+
+    snapshot = {
+        "lastUpdateId": 100,
+        "bids": [["100.00", "5"]],
+        "asks": [["100.05", "4"]],
+    }
+
+    events = [
+        {"U": 90, "u": 99, "pu": 89, "b": [], "a": []},     # stale
+        {"U": 98, "u": 103, "pu": 99, "b": [], "a": []},    # bridge
+        {"U": 104, "u": 110, "pu": 103, "b": [], "a": []},
+        {"U": 115, "u": 120, "pu": 114, "b": [], "a": []},  # gap
+    ]
+
+    async def fake_snapshot():
+        return snapshot
+
+    status = await asyncio.wait_for(
+        run_session(FakeWebSocket(events), get_snapshot=fake_snapshot),
+        timeout=5
+    )
+
+    metadata, event_count = read_session(tmp_path / "recordings")
+
+    assert status == "sequence_gap"
+    assert metadata["status"] == "sequence_gap"
+    assert metadata["bridge_u"] == 103
+    assert event_count == 4  # raw events recorded, including stale + gap
+
+
+@pytest.mark.asyncio
+async def test_run_session_reports_sync_failed(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    snapshot = {"lastUpdateId": 100, "bids": [], "asks": []}
+
+    # Stream starts after the snapshot: there is a hole between them
+    events = [
+        {"U": 105, "u": 110, "pu": 104, "b": [], "a": []},
+    ]
+
+    async def fake_snapshot():
+        return snapshot
+
+    # U > lastUpdateId, so this event is never a bridge: every bridge
+    # wait times out and the session gives up instead of guessing.
+    status = await asyncio.wait_for(
+        run_session(
+            FakeWebSocket(events),
+            get_snapshot=fake_snapshot,
+            bridge_timeout=0.05
+        ),
+        timeout=5
+    )
+
+    metadata, _ = read_session(tmp_path / "recordings")
+
+    assert status == "sync_failed"
+    assert metadata["status"] == "sync_failed"
