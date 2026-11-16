@@ -207,3 +207,43 @@ def test_imbalance_no_asks():
     }
 
     assert book.imbalance() is None
+
+def test_bid_depth_sums_highest_levels():
+    book = OrderBook()
+
+    book.bids = {
+        100.00 : 2,
+        99.99 : 5,
+        99.98 : 4,
+        99.95 : 10
+    }
+
+    assert book.bid_depth(3) == 11
+
+def test_ask_depth_sums_lowest_levels():
+    book = OrderBook()
+
+    book.asks = {
+        100.01 : 2,
+        100.02 : 5,
+        100.03 : 4,
+        100.05 : 10
+    }
+
+    assert book.ask_depth(3) == 11
+
+def test_depth_with_fewer_levels_than_requested():
+    book = OrderBook()
+
+    book.bids = {
+        100.00 : 2,
+        99.99 : 5
+    }
+
+    assert book.bid_depth(5) == 7
+
+def test_depth_of_empty_side_is_zero():
+    book = OrderBook()
+
+    assert book.bid_depth(3) == 0
+    assert book.ask_depth(3) == 0

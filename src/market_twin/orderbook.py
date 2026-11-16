@@ -61,3 +61,13 @@ class OrderBook():
 
         return imbalance
 
+    def bid_depth(self, levels):
+        top_prices = sorted(self.bids, reverse=True)[:levels]
+
+        return sum(self.bids[price] for price in top_prices)
+
+    def ask_depth(self, levels):
+        top_prices = sorted(self.asks)[:levels]
+
+        return sum(self.asks[price] for price in top_prices)
+
